@@ -22,15 +22,15 @@ Below are various citation styles for the primary citation belonging to the blog
 
 > **APA**
 >
-> Kiener, L. M. (2026, July 25). European Trade Decisions after the Russian Invasion of Ukraine: An Event Study Analysis and Visual Inquiry. *Literacies*. https://linuskiener.github.io/european_trade/ 
+> Kiener, L. M. (2026, July 25). European Trade Decisions after the Russian Invasion of Ukraine: An Event Study Analysis and Visual Inquiry. *Literacies*. https://linuskiener.github.io/eu_russia_trade/ 
 
 > **MLA**
 >
-> Kiener, Linus M. "European Trade Decisions after the Russian Invasion of Ukraine: An Event Study Analysis and Visual Inquiry." *Literacies*, 25 July 2026, https://linuskiener.github.io/european_trade/
+> Kiener, Linus M. "European Trade Decisions after the Russian Invasion of Ukraine: An Event Study Analysis and Visual Inquiry." *Literacies*, 25 July 2026, https://linuskiener.github.io/eu_russia_trade/
 
 > **Chicago**
 >
-> Kiener, Linus M. "European Trade Decisions after the Russian Invasion of Ukraine: An Event Study Analysis and Visual Inquiry." *Literacies* (blog), July 25, 2026, https://linuskiener.github.io/european_trade/
+> Kiener, Linus M. "European Trade Decisions after the Russian Invasion of Ukraine: An Event Study Analysis and Visual Inquiry." *Literacies* (blog), July 25, 2026, https://linuskiener.github.io/eu_russia_trade/
 
 
 If you are using BibTeX in LaTeX or Quarto, you can use this chunk. Please confirm that your engine and setup parses the citation as intended above.
@@ -39,10 +39,11 @@ If you are using BibTeX in LaTeX or Quarto, you can use this chunk. Please confi
 @misc{kiener_2026,
   author       = {Kiener, Linus M.},
   title        = {European Trade Decisions after the Russian Invasion of Ukraine: An Event Study Analysis and Visual Inquiry},
-  month        = {Month},
-  year         = 2026,
+  day          = {21}
+  month        = jul,
+  year         = {2026},
   publisher    = {GitHub},
-  url          = {https://linuskiener.github.io/european_trade/}
+  url          = {https://linuskiener.github.io/eu_russia_trade/}
 }
 ```
 
@@ -50,4 +51,4 @@ If you are using BibTeX in LaTeX or Quarto, you can use this chunk. Please confi
 
 If and only if you want to cite this GitHub repository specifically, please use the following.
 
-> Kiener, L. M. (2026). *European Trade Decisions after the Russian Invasion of Ukraine: An Event Study Analysis and Visual Inquiry*. GitHub. https://github.com/linuskiener/european_trade/
+> Kiener, L. M. (2026). *European Trade Decisions after the Russian Invasion of Ukraine: An Event Study Analysis and Visual Inquiry*. GitHub. https://github.com/linuskiener/eu_russia_trade/

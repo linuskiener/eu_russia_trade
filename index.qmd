@@ -24,7 +24,7 @@ format:
     code-links:
       - text: GitHub Repository
         icon: github
-        href: https://github.com/linuskiener/european_trade
+        href: https://github.com/linuskiener/eu_russia_trade
       - text: Quarto Source
         icon: file-code
         href: index.qmd
@@ -1069,9 +1069,9 @@ This concludes our analysis of the trade flows between Europe and Russia as well
 
 If you have any questions or suggestions for further analysis, please feel free to reach out. If you are interested in the data or code used for this analysis, please refer to the GitHub repository linked in the introduction. In case you would like to cite this analysis, please use the following citation:
 
-> Kiener, L. M. (2026, July 25). European Trade Decisions after the Russian Invasion of Ukraine: An Event Study Analysis and Visual Inquiry. *Literacies*. https://linuskiener.github.io/european_trade/ 
+> Kiener, L. M. (2026, July 25). European Trade Decisions after the Russian Invasion of Ukraine: An Event Study Analysis and Visual Inquiry. *Literacies*. https://linuskiener.github.io/eu_russia_trade
 
-For other citation styles or if you want to cite the repository specifically, please consult the `README.md` file in the [GitHub repository](https://github.com/linuskiener/european_trade/).
+For other citation styles or if you want to cite the repository specifically, please consult the `README.md` file in the [GitHub repository](https://github.com/linuskiener/eu_russia_trade/).
 
 # References {.unnumbered}
 
