@@ -1,0 +1,1079 @@
+---
+title: "European Trade Decisions after the Russian Invasion of Ukraine"
+subtitle: "An Event Study Analysis and Visual Inquiry"
+abstract: |
+  International trade relations are not only influenced by economic factors but also by political events. The recent invasion of Ukraine by Russia has led to significant changes in trade dynamics between Europe and Russia. This notebook aims to analyze the trade patterns between these powers before and after the invasion, using data from the International Monetary Fund (IMF). By examining the trade flows, we can gain insights into how geopolitical events impact economic relationships and identify potential shifts in trade partnerships, for example depending on EU membership status.
+date: today
+author:
+  - name: Linus M. Kiener
+    email: linus.kiener@students.unibe.ch
+    affiliation:
+      - name: University of Bern
+        address: Bern, Switzerland
+        url: https://www.unibe.ch
+license: "CC BY-NC-SA"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    number-sections: true
+    code-fold: true
+    code-tools: true
+    df-print: paged
+    reference-location: section
+    code-links:
+      - text: GitHub Repository
+        icon: github
+        href: https://github.com/linuskiener/european_trade
+      - text: Quarto Source
+        icon: file-code
+        href: index.qmd
+execute:
+  cache: true
+bibliography: library.bib
+nocite: |
+  @*
+---
+
+# Idea
+
+Following Russia’s invasion of Ukraine on February 24, 2022, the European continent once again became aware of its heavy dependence on Russia’s energy resources. At the same time, it was agreed that European countries would not simply continue their trade relations as before and that Russian aggression should be met with sanctions. However, as the ensuing political and media debate showed, this is by no means a purely universal European issue, but rather one that varies depending on the geopolitical and energy-strategic positions of individual countries. Indeed, the countries of the European continent – whether they are EU members or not – are independent actors who may coordinate their energy policies with one another but are nonetheless all dependent on Russia in very different ways. This results in a heterogeneous picture of trade dynamics, which already manifested differently across the board following the annexation of Crimea in 2014. Nevertheless, since at least 2022, the European Union has increasingly made joint efforts to reduce its dependence on Russia – which in turn should show in the data. Yet, indirect trade with Russia remains lucrative, as investigations by SRF[^1] as well as NDR, WDR and SZ[^2] show. Research has revealed that so-called proxy countries may increasingly be used to export industrial goods from Europe in order to evade sanctions. While the articles highlight Turkey in particular as such an intermediary, it also seems likely that countries in Central Asia – which are known to be aligned with Russia – could serve as stopovers for trade with the aggressor. Consequently, one might expect that trade with Kyrgyzstan or Tajikistan, for instance, could have intensified in recent years.
+
+This notebook attempts to assess whether these suppositions can be supported by data and whether evidence of the hypothesized patterns can be found. The data used here is not particularly sophisticated, it simply draws on and analyzes the trade volumes (FOB) between the respective countries as recorded by the International Monetary Fund (IMF). Where it is meaningful, the volumes are additionally normalized by each country's respective GDP. Since the course on which this project was based also focused extensively on plotting, various – and in some cases experimental – methods of data visualization are demonstrated to illustrate the findings.
+
+[^1]: SRF Impact Investigativ, March 5, 2025. https://www.srf.ch/play/tv/impact-investigativ/video/schweizer-technik-fuer-russische-waffen---sanktionen-mit-luecken?urn=urn:srf:video:08f19847-d828-4240-952a-da54829cd831
+
+[^2]: Tagesschau, July 18, 2024. https://www.tagesschau.de/investigativ/ndr-wdr/sanktionen-russland-umgehung-tuerkei-100.html
+
+# Data collection
+
+## Setup
+
+In this initial step, we will set up the environment in `R` and install the required packages. If you run into any issues later, consider not suppressing the warnings and messages when loading the packages.
+
+```{r}
+#| label: setup
+#| cache: false
+
+# Setting up the environment
+required_packages <- c("remotes", "devtools", # for github packages
+                       "dplyr", "tidyr", "countrycode", "lubridate",  # data wrangling
+                       "rsdmx", "readsdmx", "curl", "fs",  # API handling
+                       "ggplot2", "cowplot", "paletteer", "scales",  # plotting
+                       "sf", "rnaturalearth",  # geospatial data
+                       "car", "rstatix", "emmeans", "fixest", "broom")  # statistical analysis
+
+# "yaml", "quanteda", "quanteda.textplots", "quanteda.textstats"
+
+missing_packages <- required_packages[
+    !(required_packages %in% installed.packages()[,"Package"])  # check this later
+]
+
+if (length(missing_packages) > 0) {
+  install.packages(missing_packages)
+}
+
+invisible(lapply(required_packages, function(pkg) {
+  suppressWarnings(suppressPackageStartupMessages(library(pkg, character.only = TRUE)))
+}))
+```
+
+Next, we create a data frame of the countries of interest. These are the European countries, Russia, and some countries in Central Asia. We will use the `countrycode` package to gather their respective ISO3 country codes.
+
+```{r}
+#| label: countries_dfs
+
+# Creating a data frame of all European countries.
+
+# Explicit list of EU candidate countries for later analyses.
+candidate_iso3 <- c(
+  "ALB", # Albania
+  "BIH", # Bosnia and Herzegovina
+  "GEO", # Georgia (X)
+  "MDA", # Moldova
+  "MNE", # Montenegro
+  "MKD", # North Macedonia
+  "SRB", # Serbia
+  "TUR", # Türkiye (X)
+  "UKR"  # Ukraine (X)
+)
+
+ceu_countries <- codelist %>%
+  filter(continent == "Europe") %>%
+  transmute(
+    country = country.name.en,
+    iso3 = iso3c,
+    un_subregion = un.regionsub.name,
+    eu_status = case_when(
+      eu28 == "EU" & iso3c != "GBR" ~ "YES",
+      iso3c %in% candidate_iso3 ~ "CANDIDATE",
+      TRUE ~ "NO"
+    )
+  )
+
+# ceu_countries <- na.omit(ceu_countries)  # remove the <NA> values that were introduced
+head(ceu_countries, 3)
+
+# Central Asian countries.
+ca_countries <- codelist %>%
+  filter(un.regionsub.name == "Central Asia") %>%
+  # filter(iso3c %in% c("KAZ", "KGZ", "TJK", "TKM", "UZB", "ARM", "AZE")) %>%
+  transmute(
+    country = country.name.en,
+    iso3 = iso3c,
+    un_subregion = un.regionsub.name,
+    eu_status = "NO"
+  )
+
+head(ca_countries, 3)
+```
+
+As we are working with the complete ‘geographic’ European continent, we are using `continent == "Europe"` instead of `eu28 == "EU"` for the European Union. This is because we don’t want to restrict our analysis to the issue of the European Union’s trade war or sanctions and instead look at a broader picture of the ‘post-invasion’ trade dynamics between Europe and Russia. Later, we will use our custom `eu_status` variable to analyze whether EU membership or candidate status has an effect on the trade relationship with Russia.
+
+## IMF API
+
+The next step is to access the API of the International Monetary Fund (IMF) and retrieve the relevant trade data. The IMF uses the SDMX (Statistical Data and Metadata eXchange) standard to provide its data. To have more control over the data extraction process and to rely less on the `imf` package, we will use this opportunity to demonstrate how to collect data directly via SDMX. Once familiar with SDMX, it is only a few more steps to access data from other member organizations or sponsors of the SDMX standard, such as the World Bank or Eurostat. For more information on SDMX, consult the official site of the [SDMX community](https://sdmx.org/).
+
+> We will use the more advanced `readsdmx` package to connect to the API and extract the necessary information. The `rsdmx` package is a more basic package that needs additional manual work but can serve as a fallback option.
+
+To access the data, we construct an API call as we are used to. The IMF provides various datasets as part of various statistical survey and reporting programs, so we need to identify its respective location as well as the filter for the specific data series, and the time period. For the trade data, we use the International Merchandise Trade Statistics (IMTS) which was formally called ‘DOTS’ so we specify this location as the `flowref`. To identify the specific entry of the dataset, we set a `filter` which could for example be `"BIH.XG_FOB_USD.RUS.A"`. In this case, we would access the yearly (A) trade flow from Bosnia and Herzegovina (BIH) to Russia (RUS) in terms of FOB (Free on Board) value in USD. However, this is just one direction. To capture the full trade dynamics, we need to also access the westward exports from Russia to Europe in addition to the eastward flows.
+
+> As we are interested in comparable trade flows, we will focus on the FOB instead of the CIF (Cost, Insurance, and Freight) values, even if these would also be available. The FOB value captures the value of the goods at the point of export, while the CIF value includes additional costs such as transportation and insurance. By focusing on FOB values, we can better compare the trade flows between Russia and Europe without the influence of varying transportation and insurance costs.
+
+The time period is specified by the `start` and `end` parameters. We will use the period from January 2012 to December 2025 to capture the trade dynamics before and after the invasion of Ukraine in February 2022 and to be able to also put this in perspective regarding the Crimean crisis in 2014.
+
+Lastly, we will define a function to iterate through our list of countries and access the respective data series for each country. We will be able to modify and reuse this later to access other IMF data or data from other SDMX providers.
+
+```{r}
+#| label: imf_api
+
+# Setting up the API and defining a function to iterate through our countries.
+api_stem <- "https://api.imf.org/external/sdmx/2.1/data/"
+
+flowref_trade <- "IMF.STA,IMTS"  # specifies where the data is located
+
+# Compiling a filters for all European countries.
+to_russia <- paste0(ceu_countries$iso3, ".XG_FOB_USD.RUS.A")
+to_europe <- paste0("RUS.XG_FOB_USD.", ceu_countries$iso3, ".A")
+
+ceu_ca_pairs <- expand.grid(ceu = ceu_countries$iso3, ca = ca_countries$iso3, stringsAsFactors = FALSE)
+to_ceasia <- paste0(ceu_ca_pairs$ceu, ".XG_FOB_USD.", ceu_ca_pairs$ca, ".A")
+
+start <- "startPeriod=2012-01-01"
+end <- "endPeriod=2025-12-31"
+
+fetch_imf_series <- function(series_codes, api_stem, flowref, start, end) {
+  out <- NULL
+
+  for (i in seq_along(series_codes)) {
+    imf_url <- paste0(api_stem, flowref, "/", series_codes[i], "/?", start, "&", end)
+    # print(series_codes[i])
+
+    Sys.sleep(1)
+
+    current <- readsdmx::read_sdmx(imf_url)
+
+    if (i == 1) {
+      out <- current
+    } else {
+      out <- dplyr::bind_rows(out, current)
+    }
+  }
+
+  out
+}
+```
+
+Now we can use this function to access the data for all our specified filters.
+
+::: {.callout-warning}
+### This step may take a few minutes
+
+This step may take a while as we are cicling through multiple data series from the API. To be nice to the API, our function is sleeping for one second between each call. However, the IMF API is usually quite forgiving and the sleeping might not be necessary. If you encounter any issues time wise, you can try to remove the `Sys.sleep(1)` line in the function.
+:::
+
+```{r}
+#| label: fetch_trade_data
+
+# Fetching the data for all countries in both directions
+# to_ru <- fetch_imf_series(to_russia, api_stem, flowref_trade, start, end)
+# to_ceu <- fetch_imf_series(to_europe, api_stem, flowref_trade, start, end)  # for continental europe
+# to_ca <- fetch_imf_series(to_ceasia, api_stem, flowref_trade, start, end)  # for central asia
+
+trade_cache_path <- "data/api_trade_cache.rds"
+
+fetch_api_trade_data <- function() {
+  list(
+    df_to_ru  = fetch_imf_series(to_russia, api_stem, flowref_trade, start, end),
+    df_to_ceu = fetch_imf_series(to_europe, api_stem, flowref_trade, start, end),
+    df_to_ca  = fetch_imf_series(to_ceasia, api_stem, flowref_trade, start, end)
+  )
+}
+
+if (file_exists(trade_cache_path)) {
+  api_trade_data <- readRDS(trade_cache_path)
+} else {
+  dir_create("data")
+  api_trade_data <- fetch_api_trade_data()
+  saveRDS(api_trade_data, trade_cache_path)
+}
+
+to_ru  <- api_trade_data$df_to_ru
+to_ceu <- api_trade_data$df_to_ceu
+to_ca  <- api_trade_data$df_to_ca
+
+# Keeping only the necessary columns
+cols_to_keep <- c("COUNTERPART_COUNTRY", "COUNTRY", "OBS_VALUE", "TIME_PERIOD")
+
+to_ru <- to_ru %>%
+  select(!!!syms(cols_to_keep))
+
+to_ceu <- to_ceu %>%
+  select(!!!syms(cols_to_keep))
+
+to_ca <- to_ca %>%
+  select(!!!syms(cols_to_keep))
+
+head(to_ru, 3)
+head(to_ceu, 3)
+head(to_ca, 3)
+```
+
+After removing some unnecessary columns, we have successfully retrieved a dataframe for both the eastward and westward trade flows between Russia and Europe. The `COUNTERPART_COUNTRY` column indicates the country on the other side of the trade flow, while the `COUNTRY` column indicates the country of origin for the trade flow. The `OBS_VALUE` column contains the actual volumes and the `TIME_PERIOD` column indicates the year of each observation.
+
+::: {.callout-tip collapse=true}
+### Tips & tricks
+
+If you have trouble with the API call the code will fall back on a snapshot of the data that is stored in the `data` folder. This snapshot was created in June 2026 and contains the data that was available at that time. If you want to update the data, you can rename the `data/api_trade_cache.rds` file and rerun the code chunk above. This will fetch the latest data from the IMF API.
+:::
+
+As we see from the output, the data is not yet in the right type and we need to transform it. We do this by creating a helper function, as the date format can be in an unusual format. For example, the `TIME_PERIOD` column can be in the format `"2020-M01"` for monthly data, or `"2020"` for yearly data. The function will take care of both cases in the right way. We will also transform the `OBS_VALUE` column to numeric and rename it to `VOLUME`.
+
+```{r}
+#| label: transform_data
+
+# Function for transforming the OBS_VALUE column to numeric.
+transform_obs_value <- function(df) {
+  df %>%
+    mutate(VOLUME = as.numeric(OBS_VALUE)) %>%
+    select(-OBS_VALUE)
+}
+
+# Function for transforming the TIME_PERIOD column to an actual date format.
+transform_date <- function(df, option = "month") {
+  if (option == "month") {
+    df %>%
+      mutate(TIME_PERIOD = as.Date(paste0(TIME_PERIOD, "-01"), format = "%Y-M%m-%d"))
+  } else if (option == "year") {
+    df %>%
+      mutate(TIME_PERIOD = as.Date(paste0(TIME_PERIOD, "-01-01"), format = "%Y-%m-%d"))
+  } else {
+    stop("You need to use a valid option. Use 'month' or 'year'.")
+  }
+}
+
+to_ru <- transform_obs_value(to_ru)
+to_ceu <- transform_obs_value(to_ceu)
+
+# If the time format is monthly (in the format "2020-M01"), we need to convert it using option = "month".
+to_ru <- transform_date(to_ru, option = "year")
+to_ceu <- transform_date(to_ceu, option = "year")
+
+sapply(to_ru, class) %>% tibble::enframe(name = "Column", value = "Class")  # if this doesn’t work, load library(tibble) first
+```
+
+Now we set up another small helper function to identify the countries with the lowest average trade flows. It takes our data frames and returns `n` countries with the lowest average `VOLUME` over the (full) time period. Then we filter out these countries and plot an exploratory timeseries of the highest eastwards trade flows. We will see that, compared to Germany and maybe Belarus, these countries still seem to have a rather low export volume to Russia. However, our later analyses will show that the trade shares of GDP reveal a more nuanced picture.
+
+```{r}
+#| label: plot_explore
+
+# The group_by_col argument is to specify the column which interests us, depending on the trade flow direction (e.g. COUNTERPART_COUNTRY or COUNTRY). We also specify the metric we want to calculate the average for (e.g. OBS_VALUE) as we will use this function for larger datasets later on.
+get_lowest_avg <- function(df, group_by_col, metric, n) {
+  df %>%
+    group_by({{group_by_col}}) %>%
+    summarise(avg_value = mean({{metric}}, na.rm = TRUE)) %>%
+    arrange(avg_value) %>%
+    slice_head(n = n) %>%
+    pull({{group_by_col}})
+}
+
+# For eastwards trade flows, we are interested in the COUNTRY column (countries trading towards Russia), while for westwards trade flows, we are interested in the COUNTERPART_COUNTRY column (countries receiving trade from Russia).
+
+# Filtering the data to exclude the countries with lower average VOLUMEs.
+lo_avg_countries <- get_lowest_avg(to_ru, COUNTRY, VOLUME, 27)
+to_ru_hi <- to_ru %>%
+  filter(!COUNTRY %in% lo_avg_countries)
+
+# Printing a timeseries over the eastwards trade flows.
+ggplot(to_ru_hi, aes(x = TIME_PERIOD, y = VOLUME/1e9, group = COUNTRY, color = COUNTRY)) +
+  geom_line() +
+  geom_point(size = 1.0) +
+  labs(title = "Free on Board (FOB) Trade Flows from Europe to Russia",
+       subtitle = "15 countries with the highest average trade volume between 2012 and 2025",
+       x = "",
+       y = "Trade Volume in Billion USD",
+       color = "Country") +
+  theme_minimal() +
+  theme(plot.title.position = "plot",
+        plot.title = element_text(face = "bold", size = 14),
+        panel.grid.minor = element_blank(),
+        axis.title.y = element_text(size = 12))
+```
+
+Next, we need the GDP data to calculate the trade share of GDP. We will use the IMF API again to access the GDP data for the same countries and time period. For that, we can use the WEO (World Economic Outlook) dataset, which we can access via the `flowref` parameter `"IMF.RES,WEO"` and the filter `NGDPD` which stands for Nominal Gross Domestic Product in USD. We will use the same functions we defined earlier to fetch the GDP data for all countries and transform it to the right format.
+
+```{r}
+#| label: fetch_gdp
+
+# Fetching the GDP data for all countries.
+flowref_gdp <- "IMF.RES,WEO"
+
+europe_gdp <- paste0(ceu_countries$iso3, ".NGDPD.A")
+ceasia_gdp <- paste0(ca_countries$iso3, ".NGDPD.A")
+
+eu_gdp <- fetch_imf_series(europe_gdp, api_stem, flowref_gdp, start, end)
+ca_gdp <- fetch_imf_series(ceasia_gdp, api_stem, flowref_gdp, start, end)
+
+eu_gdp <- transform_obs_value(eu_gdp)
+ca_gdp <- transform_obs_value(ca_gdp)
+
+eu_gdp <- transform_date(eu_gdp, option = "year")
+ca_gdp <- transform_date(ca_gdp, option = "year")
+
+eu_gdp <- eu_gdp %>%
+  rename(NOMINAL_GDP = VOLUME) %>%
+  select(COUNTRY, NOMINAL_GDP, TIME_PERIOD)
+
+ca_gdp <- ca_gdp %>%
+  rename(NOMINAL_GDP = VOLUME) %>%
+  select(COUNTRY, NOMINAL_GDP, TIME_PERIOD)
+
+head(eu_gdp, 3)
+head(ca_gdp, 3)
+```
+
+## Merging
+
+Now we can merge the trade data with the GDP data to calculate the trade share of GDP for each country. But first, we also combine the eastwards and westwards trade data into a single data frame with a new column for the total trade volume.
+
+```{r}
+#| label: eu_ru_trade
+
+# Merging the eastward and westward trade data into one.
+ceu_ru_trade <- to_ru %>%
+  rename(
+    CTRY_TO_RU = COUNTRY,
+    RECEIVE_TO_RU = COUNTERPART_COUNTRY,
+    VOLUME_TO_RU = VOLUME
+  ) %>%
+  mutate(join_country = CTRY_TO_RU) %>%
+  full_join(
+    to_ceu %>%
+      rename(
+        CTRY_TO_CEU = COUNTRY,  # this will be all Russia
+        RECEIVE_TO_CEU = COUNTERPART_COUNTRY,
+        VOLUME_TO_CEU = VOLUME
+      ) %>%
+      mutate(join_country = RECEIVE_TO_CEU),
+    by = c("join_country", "TIME_PERIOD"),
+    suffix = c("_TO_RU", "_TO_CEU")
+  ) %>%
+  select(-join_country)
+
+# Summing up the trade flows.
+ceu_ru_trade <- ceu_ru_trade %>%
+  mutate(TRADE_SUM = coalesce(VOLUME_TO_RU, 0) + coalesce(VOLUME_TO_CEU, 0))
+
+# Merging the trade and GDP data into a single data frame.
+ceu_ru_trade_gdp <- ceu_ru_trade %>%
+  left_join(
+    eu_gdp,
+    by = c("CTRY_TO_RU" = "COUNTRY", "TIME_PERIOD")
+  )
+
+# Calculating the trade share of GDP for each country.
+ceu_ru_trade_gdp <- ceu_ru_trade_gdp %>%
+  mutate(TRADE_GDP_RATIO = TRADE_SUM / NOMINAL_GDP,
+         TRADE_EASTWARD_RATIO = VOLUME_TO_RU / NOMINAL_GDP,
+         TRADE_WESTWARD_RATIO = VOLUME_TO_CEU / NOMINAL_GDP)
+
+head(ceu_ru_trade_gdp)
+```
+
+## Exploratory plots
+
+We can use our `get_lowest_avg()` function again to filter out the countries with the lowest average total trade volume. (We could also filter out countries with low average trade share of GDP, however this would be a different story.) Then we can plot the trade share of GDP and the total trade volume for each country over time to see what’s going on.
+
+```{r}
+#| label: plot_explore_ratio
+
+# Filtering countries with low average trade share.
+lo_avg_trade_countries <- get_lowest_avg(ceu_ru_trade_gdp, CTRY_TO_RU, TRADE_SUM, 27)
+
+ceu_ru_trade_gdp_filtered <- ceu_ru_trade_gdp %>%
+  filter(!CTRY_TO_RU %in% lo_avg_trade_countries) # %>%
+  # filter(!COUNTRY_E %in% "UKR")
+
+top_rel_fob <- ggplot(ceu_ru_trade_gdp_filtered, aes(x = TIME_PERIOD, y = TRADE_GDP_RATIO, group = CTRY_TO_RU, color = CTRY_TO_RU)) +
+  geom_line() +
+  geom_point(size = 1.0) +
+  labs(x = "",
+       y = "Trade Share of GDP") +
+  theme_minimal_grid() +
+  theme(legend.position = "none",
+        axis.title.y = element_text(size = 12)) +
+  scale_y_continuous(labels = scales::label_percent(accuracy = 1.0))
+
+top_abs_fob <- ggplot(ceu_ru_trade_gdp_filtered, aes(x = TIME_PERIOD, y = TRADE_SUM/1e9, group = CTRY_TO_RU, color = CTRY_TO_RU)) +
+  geom_line() +
+  geom_point(size = 1.0) +
+  labs(x = "",
+       y = "Trade Volume (Billions USD)") +
+  theme_minimal_grid() +
+  theme(legend.position = "none",
+        axis.title.y = element_text(size = 12)) +
+  scale_y_continuous(labels = scales::label_dollar())
+
+top_plots <- plot_grid(top_rel_fob, top_abs_fob)
+
+# top_legend <- ggdraw(get_legend(
+#   top_rel_fob +
+#     guides(color = guide_legend(nrow = 2)) +
+#     theme(legend.position = "bottom", legend.title = element_blank())
+# ))
+
+# I’m centering the legend manually here, which is not advisable.
+# For future reference, I would consider using patchwork instead.
+top_legend <- plot_grid(
+  NULL,
+  get_legend(
+    top_rel_fob +
+      guides(color = guide_legend(nrow = 2)) +
+      theme(legend.position = "bottom", legend.title = element_blank())
+  ),
+  NULL,
+  nrow = 1,
+  rel_widths = c(1, 9, 1)   # tweak the middle value so the legend has room but isn't stretched
+)
+
+top_title <- ggdraw() +
+  draw_label(
+    label = "Free on Board (FOB) Trade Flows between Europe and Russia",
+    fontface = "bold",
+    size = 14,
+    x = 0,
+    hjust = 0
+  ) +
+  theme(plot.margin = margin(0, 0, 0, 8))
+
+plot_grid(top_title, top_plots, top_legend, ncol = 1, rel_heights = c(0.15, 1, 0.15))
+```
+
+---
+
+Observing these initial plots, we can identify Belarus (BLR) as a country with a significant trade share of GDP with Russia. The country is strongly aligned with or even dependent on Russia, therefore this doesn’t come as a surprise. However, it is worth noting that in recent years, the trade share seems to have decreased nonetheless and it is not initially clear why this is the case. It could be the that Belarus is trying to diversify its trade relationships and reduce its dependence on Russia, yet there are many other possible factors. As we want to focus on countries that are part of the ‘Western’ bloc, we will exclude Belarus from our further analyses. Nonetheless, the case of Belarus could be an interesting topic of discussion for future research.
+
+Note that the right-hand side chart suddenly also looks a lot more nuanced compared to the previous plot of absolute trade volumes. This is because this plot now reflects trade in both directions, which reveals new patterns, for example that the Netherlands are actually a major importer of Russia goods.  
+
+Now we want to try plotting a map of Europe with the trade share of GDP for each country on the European continent in a given year.
+
+```{r}
+#| label: plot_map
+
+world <- ne_countries(scale = "medium", returnclass = "sf") %>%
+  filter(admin != "Antarctica")  # exclude Antarctica
+  # we could also exclude Greenland
+
+# We want our projection to be Mercator. The EPSG code for this projection is 3857.
+world <- st_transform(world, crs = 3857)
+
+# Filtering the trade data for the year 2021.
+ceu_ru_trade_gdp_2021 <- ceu_ru_trade_gdp %>%
+  filter(TIME_PERIOD == "2021-01-01") %>%
+  filter(CTRY_TO_RU != "BLR") %>%
+  select(CTRY_TO_RU, TRADE_GDP_RATIO, TRADE_SUM)
+
+# We need to merge by _eh!
+world_plot <- world %>%
+  left_join(ceu_ru_trade_gdp_2021, by = c("iso_a3_eh" = "CTRY_TO_RU"))
+
+world_plot %>%
+  ggplot() +
+  geom_sf(aes(fill = TRADE_GDP_RATIO)) +
+  scale_fill_viridis_c(option = "plasma",
+                       trans = "log",
+                       na.value = "grey90",
+                       labels = scales::percent_format(scale = 1)) +
+  coord_sf(xlim = c(-37, 42), ylim = c(35, 72), crs = 4326) +  # this is the EPSG for WGS84 (standard GPS)
+  theme_minimal() +
+  labs(title = "Europe’s Trade Share of GDP with Russia in 2021") +
+  theme(plot.title.position = "plot",
+        plot.title = element_text(face = "bold", margin = margin(b = 15), size = 14),
+        legend.position = "inside",
+        legend.position.inside = c(0.13, 0.23),
+        legend.background = element_rect(fill = "white", color = NA, linewidth = 0),
+        legend.title = element_blank())
+```
+
+Visually, a map is a nice option to illustrate some phenomenon that is happening in a geographic or multinational context. At the same time, it is important to be aware of the limitations of such a visualization. For example, a logarithmic scale was used here to better visualize the differences between countries with low and high trade shares, but this can also exaggerate or minimize certain values. In addition, the legend works with a color gradient, which can be difficult to interpret when trying to compare countries with similar values. It would also be advisable to use more intuitive stops or a binned scale to enhance the interpretability of the legend. We wont’t develop maps any further here as they would need animation or interactivity to show changes over time. Nonetheless, I wanted to show this map to illustrate an interesting pattern that emerged, which is that the countries with the highest trade share of GDP with Russia are also the countries that are geographically closest to Russia. And this gradient, from east to west across the European continent is surprisingly consistent. It is also quite stunning how strongly the Baltic states stand out in this ‘heat map’ of trade dependence with Russia, which is arguably conveyed more effectively on this map than in the previous charts. Even if they are not particularly surprising findings, we were able to visualize these patterns with our basic data. 
+
+# Analysis (EU–RU)
+
+Now we want to take a more rigid approach and analyze whether EU membership or candidate status affects the trade relationship with Russia. For this, we will use various statistical methods, including regression analysis.
+
+## Data preparation
+
+First, we need to prepare the data for analysis. We will merge the column that indicates the status of the EU membership for each country. In the same go, we reattach the full country names to the data frame for later visualization or plotting purposes. We will also convert the EU status variable to a factor with three levels: `"NO"`, `"CANDIDATE"`, and `"YES"`.
+
+```{r}
+#| label: data_prep
+
+# Creating a new variable for EU status.
+ceu_ru_trade_gdp <- ceu_ru_trade_gdp %>%
+  left_join(ceu_countries %>% select(country, iso3, eu_status),
+            by = c("CTRY_TO_RU" = "iso3")) %>%
+  mutate(eu_status = factor(eu_status, levels = c("NO", "CANDIDATE", "YES"))) %>%
+  rename(FULL_NAME = country, EU_STATUS = eu_status)
+
+head(ceu_ru_trade_gdp, 3)
+```
+
+## DiD analysis
+
+As I could see from a previous ANCOVA analysis not included in this notebook for simplicity, a significant effect was not directly evident. This could also be due to the fact that there were a variety of shocks at play in the given time period, for example the COVID-19 pandemic. Therefore, we will try a more sophisticated approach using a Difference-in-Differences (DiD) analysis. This method allows us to compare the changes in trade share of GDP between the treatment groups (EU members and candidates) and the control group (non-EU countries) before and after the invasion of Ukraine, controlling for macro level events that likely affected all countries in the sample.
+
+First, we need to prepare the data for the DiD analysis. We filter the data to include only the years 2018, 2020, 2022, and 2025, which represent the pre-invasion period, the COVID-19 shock, the invasion shock, and the long-term impact period. We also create a new variable for the year and convert it to a factor for the DiD model. As before, we also apply various transformations to the trade share of GDP to compare the results of different model specifications. Lastly, we remove some countries with anomalies (ISL, UKR, GIB, FRO, GBR) to exclude them from the analysis.
+
+```{r}
+#| label: did
+
+# Filtering down to 4 years of interest and creating new variables.
+ceu_ru_trade_gdp_long <- ceu_ru_trade_gdp %>%
+  filter(TIME_PERIOD %in% c(as.Date("2018-01-01"),
+                            as.Date("2020-01-01"),
+                            as.Date("2022-01-01"),
+                            as.Date("2025-01-01"))
+  ) %>%
+  select(CTRY_TO_RU, TIME_PERIOD, TRADE_SUM, TRADE_GDP_RATIO, EU_STATUS) %>%
+  # removing countries ISL, UKR, GIB, FRO, GBR because of anomalies
+  filter(!CTRY_TO_RU %in% c("ISL", "UKR", "GIB", "FRO", "GBR")) %>%
+  # removing the rows with NA values in the TRADE_GDP_RATIO column
+  filter(!is.na(TRADE_GDP_RATIO)) %>%
+  # adding logged versions of the trade share of GDP and the total trade volume
+  mutate(LOG_TRADE_GDP_RATIO = log(TRADE_GDP_RATIO + 0.000001)) %>%  # inspect this in case of problems
+  mutate(TRADE_SUM_MIL = TRADE_SUM / 1000000) %>%
+  mutate(LOG_TRADE_SUM = log(TRADE_SUM + 1)) %>%
+  # adding a clean year variable for the DiD model
+  mutate(YEAR = lubridate::year(TIME_PERIOD)) %>%
+  select(-TIME_PERIOD)
+
+ceu_ru_trade_gdp_long <- ceu_ru_trade_gdp_long %>%
+  mutate(YEAR = factor(YEAR, levels = c("2018", "2020", "2022", "2025")))
+
+head(ceu_ru_trade_gdp_long)
+
+# sapply(ceu_ru_trade_gdp_long, class) %>% tibble::enframe(name = "Column", value = "Class")  # if this doesn’t work, load library(tibble) first
+```
+
+Now we specify and run the DiD models. We will perform four different models: two with the absolute trade volume (one linear and one log-transformed) and two with the trade share of GDP (one linear and one log-transformed). 
+
+```{r}
+#| label: did_model
+#| dependson: did
+
+# Model 1:
+model_linear_abs <- feols(TRADE_SUM_MIL ~ i(EU_STATUS, YEAR, ref = "NO", ref2 = "2018") | CTRY_TO_RU + YEAR, data = ceu_ru_trade_gdp_long)
+
+# Model 2:
+model_logged_abs <- feols(LOG_TRADE_SUM ~ i(EU_STATUS, YEAR, ref = "NO", ref2 = "2018") | CTRY_TO_RU + YEAR, data = ceu_ru_trade_gdp_long)
+
+# Model 3: Original Linear Ratio Model
+model_linear_ratio <- feols(TRADE_GDP_RATIO ~ i(EU_STATUS, YEAR, ref = "NO", ref2 = "2018") | CTRY_TO_RU + YEAR, data = ceu_ru_trade_gdp_long)
+
+# Model 4: New Log-Transformed Model
+model_logged_ratio <- feols(LOG_TRADE_GDP_RATIO ~ i(EU_STATUS, YEAR, ref = "NO", ref2 = "2018") | CTRY_TO_RU + YEAR, data = ceu_ru_trade_gdp_long)
+
+# Display the regression table
+# summary(model_logged_ratio)
+
+# 1. Total country-year observations per group
+# ceu_ru_trade_gdp_long %>%
+#   count(EU_STATUS) %>%
+#   rename(Total_Observations = n)
+
+# 2. Unique number of countries per group
+ceu_ru_trade_gdp_long %>%
+  group_by(EU_STATUS) %>%
+  summarise(Unique_Countries = n_distinct(CTRY_TO_RU))
+
+# 3. List of candidate and non-EU countries
+ceu_ru_trade_gdp_long %>%
+  filter(EU_STATUS %in% c("CANDIDATE", "NO")) %>%
+  group_by(EU_STATUS) %>%
+  summarise(Countries = paste(unique(CTRY_TO_RU), collapse = ", "))
+```
+
+Looking at our observation counts, we can confirm that our numbers are as expected. We have 4 observations (years) per country and a total of 36 countries (26 EU, 6 candidates, 4 non-EU) in our sample. This results in a total of 144 observations. 
+
+```{r}
+#| label: did_table
+#| dependson: did_model
+#| cache: false
+
+library(modelsummary)
+library(tinytable)
+
+# Creating a list of models to display in the regression table.
+model_list <- list(
+  "Level Absolute Trade Volume" = model_linear_abs,
+  "Log Absolute Trade Volume" = model_logged_abs,
+  "Level Trade-to-GDP Ratio" = model_linear_ratio,
+  "Log Trade-to-GDP Ratio" = model_logged_ratio
+)
+
+# Mapping raw names from summary to clean, publication-ready labels.
+coef_labels <- c(
+  "EU_STATUS::YES:YEAR::2020" = "EU X 2020",  # (COVID Shock)
+  "EU_STATUS::YES:YEAR::2022" = "EU X 2022",  # (Invasion Shock)
+  "EU_STATUS::YES:YEAR::2025" = "EU X 2025",  # (Long-term Impact)
+  "EU_STATUS::CANDIDATE:YEAR::2020" = "Cand X 2020",  # (COVID Shock)
+  "EU_STATUS::CANDIDATE:YEAR::2022" = "Cand X 2022",  # (Invasion Shock)
+  "EU_STATUS::CANDIDATE:YEAR::2025" = "Cand X 2025"  # (Long-term Impact)
+)
+
+# Mapping the custom statistics to display.
+gof_layout <- list(  # get_gof(model_linear_abs) for exact "raw" names
+  list("raw" = "nobs", "clean" = "Observations", "fmt" = 0),
+  list("raw" = "adj.r.squared", "clean" = "Adj. R²", "fmt" = 3),
+  list("raw" = "r2.within.adjusted", "clean" = "Adj. R² W’in", "fmt" = 3),
+  # This targets the internal fixest fixed effect row and gives it your custom name
+  list("raw" = "FE: CTRY_TO_RU", "clean" = "Fixed Effects", "fmt" = 0)
+)
+
+reg_table <- modelsummary(
+  model = model_list,
+  coef_map = coef_labels,
+  stars = TRUE,
+  # gof_omit = "AIC|BIC|Log.Lik|RMSE|Std.Errors",
+  gof_map = gof_layout,
+  title = 'Generalized DiD Estimates of Geopolitical Shocks on Russian Trade',
+  notes = 'Notes: Reference year is 2018, reference group is non-EU countries. Level Absolute Trade Volume is in millions of USD. Fixed Effects include country and year.',
+  output = "tinytable"  # tinytable renders in Markdown/Quarto formats
+) |>
+  format_tt(j = 2:5, replace = list("Yes" = "X"))
+
+reg_table
+```
+
+<br>
+As is visible from the regression table, the coefficients for the interaction terms between EU status and year are negative and statistically significant for EU members in 2025, in specific for the log-transformed models (and at the 10% level for the level absolute specification). This indicates that the trade share of GDP with Russia has decreased significantly for this group relative to non-EU countries and the reference year (2018). This difference between absolute and relative (to GDP) trade flows could be explained by the fact that the absolute trade volume with Russia has decreased for all countries, but the relative trade share of GDP has decreased more for EU members and candidates than for non-EU countries. This could be due to the fact that EU members and candidates have a higher initial trade share of GDP with Russia, which makes them more vulnerable to shocks in trade flows.
+
+To understand the results of the log-model, we have to consider that the trade-to-GDP ratio is a percent value and the log transformation is applied to this ratio. The coefficients represent the expected change in the log of the trade-to-GDP ratio for each group (EU member or candidate) relative to the reference group (non-EU countries) and the reference year (2018). To interpret the coefficients in terms of percentage change, we can exponentiate the coefficients and subtract 1. This will give us the expected percentage change in the Trade-to-GDP ratio for each group relative to the reference group and year. But because this is a difference in difference model, this is actually describing how much more the EU members’ ratio fell (in relative terms) between 2018 and 2025, compared to how the non-EU countries’ ratio fell in the same time.
+
+So for example in the highly significant case of EU members in 2025: $(e^{-1.035} -1) \cdot 100\% = -64.5\%$ which means that the EU members’ trade-to-GDP ratio with Russia declined by an additional 64.5% between 2018 and 2025, compared to the change by non-EU countries over this period. Or in other words, there is a gap of 64.5% between the decline of the two groups’ trade-to-GDP ratios with Russia between 2018 and 2025.
+
+Given that this model still relies on a single pre-treatment point (2018), it cannot verify whether treatment and control groups were on comparable trends before the invasion – a fundamental assumption of any DiD design. We therefore extend the analysis below to an event-study design covering additional pre- and post-invasion years, which allows this assumption to be checked directly rather than assumed. We will see that the results for the logged trade-to-GDP ratio are in the same realm as this initial model, so this interpretation can be considered for the event-study results as well.
+
+## Event Study
+
+To address these limitations, we extend the panel to include additional years on both sides of the invasion and re-estimate the model with both country and year fixed effects. Rather than comparing four snapshot years, this specification produces a separate coefficient for every year relative to 2018, allowing us to trace out the full trajectory of the EU and non-EU trade gap. This is demonstrated by creating a coefficient plot of the event-study estimates with `ggplot()` which also allows us to check for the temporal dynamics of these trends visually – almost like a time series. In addition, some numbers will be discussed in the text below.
+
+```{r}
+#| label: event_study
+#| cache: false
+
+ceu_ru_trade_gdp_pretrends <- ceu_ru_trade_gdp %>%
+  filter(TIME_PERIOD %in% as.Date(c(
+    "2015-01-01", "2016-01-01","2017-01-01","2018-01-01","2019-01-01",
+    "2020-01-01","2021-01-01","2022-01-01","2023-01-01","2024-01-01","2025-01-01"
+  ))) %>%
+  select(CTRY_TO_RU, TIME_PERIOD, TRADE_SUM, TRADE_GDP_RATIO, EU_STATUS) %>%
+  filter(!CTRY_TO_RU %in% c("ISL", "UKR", "GIB", "FRO", "GBR")) %>%
+  filter(!is.na(TRADE_GDP_RATIO)) %>%
+  mutate(LOG_TRADE_GDP_RATIO = log(TRADE_GDP_RATIO + 0.000001)) %>%
+  mutate(YEAR = factor(lubridate::year(TIME_PERIOD))) %>%
+  select(-TIME_PERIOD)
+
+# Fitting the event study model.
+model_event_study <- feols(
+  LOG_TRADE_GDP_RATIO ~ i(EU_STATUS, YEAR, ref = "NO", ref2 = "2018") | CTRY_TO_RU + YEAR,
+  data = ceu_ru_trade_gdp_pretrends
+)
+
+# Showing the raw output to inspect all numbers.
+# summary(model_event_study)
+
+# Extracting the coefficients and confidence intervals for plotting.
+et <- broom::tidy(model_event_study, conf.int = TRUE)
+
+# Adding back the omitted reference year (2018) as a zero point for the plot.
+et <- et %>%
+  bind_rows(tibble(term = "REF_2018", estimate = 0, conf.low = 0, conf.high = 0)) %>%
+  mutate(
+    group = case_when(
+      grepl("CANDIDATE", term) ~ "Candidates",
+      grepl("YES", term) ~ "EU Members",
+      TRUE ~ "Reference (non-EU)"
+    ),
+    year = as.numeric(stringr::str_extract(term, "\\d{4}"))
+  ) %>%
+  mutate(year = ifelse(term == "REF_2018", 2018, year))
+
+et %>%
+  ggplot(aes(x = year, y = estimate, color = group)) +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "gray40") +
+    geom_point(position = position_dodge(width = 0.3)) +
+    geom_errorbar(aes(ymin = conf.low, ymax = conf.high), width = 0.2, position = position_dodge(width = 0.3)) +
+    scale_x_continuous(breaks = seq(2015, 2025, by = 1),
+                       labels = c("2015", "2016", "2017", "2018", "2019", "2020", "2021", "†", "2023", "2024", "2025")) +
+    scale_y_continuous(breaks = seq(-2, 2, by = 0.5),
+                       labels = scales::label_number(accuracy = 0.1)) +
+    scale_color_manual(  # mapping color explicitly
+      values = c(
+        "Candidates" = "#a0cbe8",
+        "EU Members"   = "#4e79a7", 
+        "Reference (non-EU)"  = "#d37295"
+      )
+    ) +
+    labs(title = "Event-study estimates relative to 2018 (Non-EU reference)",
+         subtitle = "Coefficient estimates (log trade-GDP ratio) with 95% confidence intervals.",
+         caption = "Note: Excluding countries Iceland, Ukraine, Gibraltar, Faroe Islands, and Great Britain.\n Totaling 395 observations across 36 countries and 11 years. Fixed effects include country and year.\n † = Invasion of Ukraine.",
+         x = "",
+         y = "",) +
+    theme_minimal() +
+    theme(legend.title = element_blank(),
+          legend.position = "top",
+          panel.grid.minor.x = element_blank(),
+          plot.title.position = "plot",
+          plot.title = element_text(face = "bold", size = 14),
+          plot.caption.position = "plot",
+          plot.caption = element_text(size = 8, hjust = 0, color = "gray50"))
+
+ggsave("plots/event_study_coef_plot.png", width = 9, height = 7, units = "in", dpi = 600)
+```
+
+The pre-invasion years (2015–2017) show no significant differences between EU members, candidates, and the non-EU reference group. This suggests that the parallel-trends assumption underlying the DiD design holds reasonably well before the invasion and lends more credibility to a causal interpretation of the post-invasion estimates. The years immediately surrounding the invasion (2019–2022) likewise show no significant divergence for either group, reinforcing our earlier finding that the immediate shock of the invasion did not produce an instant shift in trade patterns.
+
+A clear divergence only emerges from 2023 onward. EU members show a significant and persistent negative effect relative to non-EU countries (around -1.0 to -1.05, p < 0.01 in each of 2023–2025), while candidate countries show negative estimates of similar direction but do not reach significance. This likely reflects the smaller number of candidate countries in the sample and does not necessarily indicate the absence of an effect. Taken together, this more detailed trajectory refines our earlier interpretation: rather than an immediate shock in 2022, the reduction in trade share of GDP for EU members appears to build up gradually from 2023 to 2025. This pattern is consistent with an incremental policy and market response – for example, the staggered rollout of EU sanctions packages and the gradual rerouting of energy and trade relationships – rather than a single abrupt break at the time of invasion itself.
+
+## Visualization
+
+As our statistical analysis yielded some significant results, we now explore whether these results can be visualized in a meaningful way. For this, one could resort to common time series and line plots, but this might lead to several problems as 36 countries are included in this analysis. A line plot with 36 lines would likely be very cluttered and difficult to interpret.
+For that reason, we previously even wrote a function to filter out the countries with lower trade share for our exploratory plots. However, this blurs the bigger picture of the continental analysis we are trying to conceptualize here. Therefore, we want to explore a different approach to visualize the trade share of GDP for each country over time and, if necessary, zoom in to a selected subset of countries for more detailed visualizations later.
+
+So first, we will create a bump chart that shows the ranking of countries based on their trade share of GDP with Russia. The bump chart will allow us to see how the rankings have changed over time and how EU membership or candidate status has affected the rankings.
+
+::: {.callout-warning collapse=true}
+### Developer package required
+
+Sadly, the `ggbump` package is no longer available on CRAN, so it needs to be installed from GitHub. If you want to run the chunks below, please make sure to install the package. You can do this by running the installation via `devtools` as demonstrated below. However, this code seems to be oudated now as well. You might consider to install the package with `remotes` instead. But, this might update some other packages automatically as well, so I would strongly adivse to set the `update` argument individually.
+
+The same applies for other packages by *davidsjoberg* we might need later, for example `ggstream` or `ggsankey`.
+:::
+
+```{r}
+#| label: install_ggbump
+
+# devtools::install_github("davidsjoberg/ggbump")
+
+# or
+
+# remotes::install_github("davidsjoberg/ggbump")
+
+library(ggbump)
+```
+
+```{r}
+#| label: ranked_data
+
+FRACTURED <- c("ISL", "UKR", "GIB", "FRO", "VAT", "SMR")
+
+ranked_data <- ceu_ru_trade_gdp %>%
+  filter(!CTRY_TO_RU %in% FRACTURED) %>%
+  filter(!is.na(TRADE_GDP_RATIO)) %>%
+  group_by(TIME_PERIOD) %>%
+  mutate(RANKS = rank(-TRADE_GDP_RATIO, ties.method = "first")) %>%
+  ungroup() %>%
+  # filtering relevant columns for the bump chart
+  select(TIME_PERIOD, FULL_NAME, CTRY_TO_RU, EU_STATUS, RANKS)
+
+head(ranked_data, 3)
+```
+
+<br>
+After we have ranked the data, we can now create the bump chart. Countries which are not part of the EU are highlighted in red, EU candidates in blue, and EU members in gray. We see that for the non-EU countiries, Switzerland seems to continue an upwards trend in trade share while for EU candidates, the behavior seems to be more nuanced. On the other hand, Norway and the UK seem to follow a clear downwards trend, which is not fully consistent with our statistical analysis. However, it is important to note that the bump chart shows the ranking of countries based on their trade share of GDP with Russia, not the actual values. Therefore, a country can have a decreasing trade share of GDP but still maintain or improve its ranking if other countries are decreasing at a faster rate. Also, the bump chart loses all information about proportions which are important to consider when interpreting the results. As such, the bump chart also has its weaknesses here and it should be interpreted with caution. Nevertheless, Belarus is clearly the country with the highest trade share of GDP with Russia over the full time period and this could be an indication that it might have driven the results of the DiD analysis.
+
+> Therefore, I went back and removed Belarus from the DiD analysis and reran the regressions. I turns out that the signficant results are not affected and the coefficients and standard errors are almost identical.
+
+```{r}
+#| label: viz_bump_EU
+#| fig-width: 8
+#| fig-height: 7
+
+ranked_data %>%
+  ggplot(aes(x = TIME_PERIOD, y = RANKS, group = FULL_NAME)) +
+  geom_bump(linewidth = 0.8, color = "gray90", smooth = 6) +
+  geom_bump(aes(color = EU_STATUS), linewidth = 0.8, smooth = 6) +
+  geom_point(color = "white", size = 2.0) +
+  geom_point(color = "gray90", size = 1.0) +
+  geom_point(aes(color = EU_STATUS), size = 1.0) +
+  geom_text(aes(label = FULL_NAME, color = EU_STATUS), x = as.Date("2025-05-01"), hjust = 0,
+            size = 3.0, fontface = "bold",
+            data = ranked_data |> slice_max(TIME_PERIOD, by = FULL_NAME)) +
+  scale_y_reverse(breaks = c(1, 5, 10, 15, 20, 25, 30, 36)) +
+  scale_x_date(limits = as.Date(c("2012-01-01", "2027-11-01")),
+               breaks = as.Date(c("2012-01-01", "2014-01-01","2016-01-01", "2020-01-01", "2022-01-01", "2025-01-01")),
+               expand = c(0, 30, 0, 60),
+               labels = c("2012", "‡", "2016", "2020", "†", "2025")) +
+  labs(title = "Ranked Trade Share of GDP with Russia by EU Membership",
+       subtitle = "Countries with highest trade share of GDP with Russia ranked from 1 (highest) to 36 (lowest)",
+       caption = "Note: Excluding countries Iceland, Ukraine, Gibraltar, Faroe Islands, Vatican City, and San Marino due to missing data.\n ‡ = Annexation of Crimea, † = Invasion of Ukraine.",
+       x = "",
+       y = "",
+       color = "EU Status") +
+  scale_color_manual(values = c("YES" = "#adadad", "CANDIDATE" = "#a0cbe8", "NO" = "#d37295")) +
+  theme_minimal() +
+  theme(legend.position = "none",
+        panel.grid.major.y = element_blank(),
+        panel.grid.minor.y = element_blank(),
+        panel.grid.minor.x = element_blank(),
+        plot.title.position = "plot",
+        plot.title = element_text(face = "bold", size = 14),
+        plot.caption.position = "plot",
+        plot.caption = element_text(size = 8, hjust = 0, color = "gray50"))
+
+ggsave("plots/ranked_trade_share_bump_chart_eu.png", width = 8, height = 7, units = "in", dpi = 600)
+```
+
+A simpler way of visualizing these results could have been to just sum up the trade share of GDP for each group of countries (EU members, EU candidates, and non-EU countries) and plot the results over time. However, this would have lost all information about the individual countries and their rankings which was my original motivation to create bump charts. Below is an additional bump chart that highlights a selected subset of countries that are of particular interest. These countries are Latvia, Lithuania, Estonia, Poland, Romania, Hungary, North Macedonia, Sweden, Malta, and the United Kingdom. The first six countries are EU members and the last four are non-EU countries. Here, we can observe indiviual patterns of trade share of GDP with Russia over time and how they have changed in response to the various shocks. For example, we can see that the Baltic states have reacted differently after the Russian invasion of Ukraine. While Lithuania and Estonia both seem to reduce their trade share after 2022, this is not the case for Latvia. On the other hand, Hungary has increased its trade share of GDP with Russia significantly. Hungary has always been vocal about its criticism of the EU’s sanctions against Russia and has been accused of sabotaging the common sanctions policy, something that could be reflected in this chart. Thus, in comparison, it comes as a bit of a surprise that Sweden has also increased its trade share of GDP with Russia substantially after 2022. At the same time, the UK seems to have reduced its trade share of GDP with Russia to a large extent already before the Russian invasion, which would be consistent with the EU’s sanctions policy. However, considering that the UK realized the Brexit in 2020, this could be an alternative explanation for an unrelated trade dynamic unfolding alongside the EU’s sanctions policy. In fact, the UK might have been seeking independence from Russia’s resources already before the invasion. These are all interesting patterns evoked by the bump chart that could be explored further in future research.
+
+```{r}
+#| label: viz_bump
+#| fig-width: 8
+#| fig-height: 7
+
+SELECTED <- c("Latvia", "Lithuania", "Estonia",
+          "Poland", "Romania", "Hungary",
+          "North Macedonia", "Sweden",
+          "Malta", "United Kingdom")
+
+ranked_data %>%
+  ggplot(aes(x = TIME_PERIOD, y = RANKS, group = FULL_NAME)) +
+  geom_bump(linewidth = 0.8, color = "gray90", smooth = 6) +
+  geom_bump(aes(color = FULL_NAME), linewidth = 0.8, smooth = 6,
+            data = ~. |> filter(FULL_NAME %in% SELECTED)) + # using a magritter pipe causes an error here!
+  geom_point(color = "white", size = 2.0) +
+  geom_point(color = "gray90", size = 1.0) +
+  geom_point(aes(color = FULL_NAME), size = 1.0,
+             data = ~. |> filter(FULL_NAME %in% SELECTED)) +
+  geom_text(aes(label = FULL_NAME), x = as.Date("2025-05-01"), hjust = 0,
+            color = "gray50", size = 3.0,
+            data = ranked_data |> slice_max(TIME_PERIOD, by = FULL_NAME) |> 
+              filter(!FULL_NAME %in% SELECTED)) +
+  geom_text(aes(label = FULL_NAME, color = FULL_NAME), x = as.Date("2025-05-01"), hjust = 0,
+            size = 3.0, fontface = "bold",
+            data = ranked_data |> slice_max(TIME_PERIOD, by = FULL_NAME) |> 
+              filter(FULL_NAME %in% SELECTED)) +
+  scale_y_reverse(breaks = c(1, 5, 10, 15, 20, 25, 30, 36)) +
+  # breaks as date vector required
+  scale_x_date(limits = as.Date(c("2012-01-01", "2027-11-01")),
+               breaks = as.Date(c("2012-01-01", "2014-01-01","2016-01-01", "2020-01-01", "2022-01-01", "2025-01-01")),
+               expand = c(0, 30, 0, 60),
+               labels = c("2012", "‡", "2016", "2020", "†", "2025")) +
+  labs(title = "Ranked Trade Share of GDP with Russia",
+       subtitle = "Countries with highest trade share of GDP with Russia ranked from 1 (highest) to 36 (lowest)",
+       caption = "Note: Excluding countries Iceland, Ukraine, Gibraltar, Faroe Islands, Vatican City, and San Marino due to missing data.\n ‡ = Annexation of Crimea, † = Invasion of Ukraine.",
+       x = "",
+       y = "") +
+  scale_color_manual(values = paletteer_d("ggthemes::Tableau_10")) +
+  theme_minimal() +
+  theme(legend.position = "none",
+        panel.grid.major.y = element_blank(),
+        panel.grid.minor.y = element_blank(),
+        panel.grid.minor.x = element_blank(),
+        plot.title.position = "plot",
+        plot.title = element_text(face = "bold", size = 14),
+        plot.caption.position = "plot",
+        plot.caption = element_text(size = 8, hjust = 0, color = "gray50"))
+
+ggsave("plots/ranked_trade_share_bump_chart.png", width = 8, height = 7, units = "in", dpi = 600)
+```
+
+# Analysis (EU–CA)
+
+Now, we want to widen our view and analyze the trade dynamics with regard to potential sanctions evasion via Central Asian countries. For this, we have previously collected and saved trade data for the Central Asian countries Kazakhstan, Kyrgyzstan, Tajikistan, Turkmenistan, and Uzbekistan. We will now analyze this data in conjunction with the European and Russian trade data to see if there are any patterns that emerge. As we’ve spectualted earlier based on investigations by various news organizations, it is possible that European countries are trying to evade sanctions by trading via Central Asian countries. As we can see from these investigations, it may be very difficult to detect this behavior in individual cases as shipments might be relabeled or rerouted to avoid raising suspicion. However, if this behavior is happening on a larger scale, we might be able to find evidence of it in the cumulative trade data by looking for patterns of trade flows between Europe and Central Asia on a higher level. Basically, we want to see if there is a significant increase in trade flows between Europe and Central Asia in parallel to the decrease of trade with Russia after their invasion of Ukraine in 2022. If we can observe this in the data, it could be an indication that European countries are trying to evade sanctions by trading via Central Asian countries.
+
+## Data preparation
+
+First, we need to prepare a combined data frame that includes the trade data for Europe, Russia, and Central Asia. We will merge the European and Russian trade data with the European and Central Asian trade data and create a new variable that indicates the region (Russia or Central Asia) for each trade. 
+
+```{r}
+#| label: data_prep_eu_ca
+
+# We need to transform data types again.
+to_ca <- transform_obs_value(to_ca)
+to_ca <- transform_date(to_ca, option = "year")
+
+eu_ru_ca_trade <- bind_rows(to_ru, to_ca) %>%
+  rename(COUNTERPART = COUNTERPART_COUNTRY) %>%
+  mutate(REGION = case_when(
+    COUNTERPART %in% c("KAZ", "KGZ", "TJK", "TKM", "UZB") ~ "Central Asia",
+    TRUE ~ "Russia"
+  ))
+
+head(eu_ru_ca_trade, 3)
+```
+
+## Exploratory plots
+
+Now we can create similar plots for Central Asia as we did originally for the trade flows between Europe and Russia. As we now have five counterpart countries instead of just Russia, we take the sum of the trade volume for each of the Central Asian countries with each European country at each year and plot the results side by side. This is done automatically by using the `facet_wrap()` function with the `REGION` variable. We will also filter out some countries with low average trade volumes using our function again. Note that trade flows represented here are only unidirectional, i.e. from Europe to Russia/Central Asia. The trade flows in the opposite direction are not included in this analysis because we want to capture whether goods that were originally intended for Russia are now being rerouted to Central Asia instead. For the same reason, we are also looking exclusively at absolute trade volumes and do not consider the trade share of GDP any longer.
+
+```{r}
+#| label: plot_explore_ca
+#| fig-width: 8
+#| fig-height: 6
+
+MASK_11 <- get_lowest_avg(ceu_ru_trade_gdp, CTRY_TO_RU, TRADE_SUM, 11)
+
+eu_ru_ca_trade %>%
+  filter(!COUNTRY %in% c("RUS", "BLR", "UKR")) %>% # always exclude
+  filter(!COUNTRY %in% MASK_11) %>% # filter lower countries
+  filter(REGION %in% c("Central Asia", "Russia")) %>%
+  summarise(VOLUME = sum(VOLUME, na.rm = TRUE), .by = c(COUNTRY, TIME_PERIOD, REGION)) %>%
+  ggplot(aes(x = TIME_PERIOD, y = VOLUME/1e9, fill = COUNTRY)) +
+  geom_area(position = "stack") +
+  scale_x_date(limits = as.Date(c("2012-01-01", "2025-01-01")),
+               breaks = as.Date(c("2012-01-01", "2014-01-01","2016-01-01", "2020-01-01", "2022-01-01", "2025-01-01")),
+               # expand = c(0, 30, 0, 60),
+               labels = c("2012", "‡", "2016", "2020", "†", "2025")) +
+  scale_fill_manual(values = paletteer_c("grDevices::BrwnYl", 30)) +
+  labs(x = "",
+       y = "Trade Volume in Billion USD",
+       title = "Trade Flows between Europe and Russia/Central Asia") +
+  facet_wrap(~factor(REGION, levels = c("Russia", "Central Asia")), scales = "free_y") +
+  # scale_color_manual(values = paletteer_d("ggthemes::Tableau_10")) +
+  theme_minimal() +
+  guides(fill = guide_legend(nrow = 3, byrow = TRUE)) +
+  theme(legend.position = "bottom",
+        legend.title = element_blank(),
+        strip.text = element_text(face = "bold", size = 11), 
+        plot.title.position = "plot",
+        plot.title = element_text(face = "bold", size = 14))
+
+ggsave("plots/facet_stacked_area.png", width = 8, height = 6, units = "in", dpi = 600)
+```
+
+This plot is still pretty cluttered because we left in all countries with a significant trade volume. Also, we can’t really identify individual countries as this would require a rainbow colored palette. Instead, I deliberately opted for a more continuous color scheme which focuses on highlighting the bigger picture. The general trend of trade flows between Europe and Russia/Central Asia shows that the trade volume with Russia has decreased significantly in and after 2022, while the trade volume with Central Asia has increased dramatically. Of course, this might be explained by some amount of rebounding after COVID-19, but the spike is nonetheless quite stunning. And it could be an indication that European countries are trying to evade sanctions by trading via Central Asian countries. However, this is only a preliminary observation and further analysis is needed to confirm this hypothesis.
+
+## Visualizations
+
+Next, we want to try creating some more sophisticated visualizations using the packages by David Sjoberg. These charts will hopefully allow us to see the trade flows between Europe and Russia/Central Asia in an even more intuitive way. The first plot will be a more experimental stacked area chart that brings the scale of the trade flows into perspective by showing the trade volume with Russia as negative values and the trade volume with Central Asia as positive values in the same plot. In the previous charts, one could think that the trade volume with Russia and Central Asia is of similar magnitude, but the y-axis scale is misleading. The trade volume with Russia is much higher than the trade volume with Central Asia, so we want to show this in a more intuitive way. The values for Russia mirrored at the x-axis (negative direction) will allow us to see the changes in trade flows from Europe to the East simultaneously over time.
+
+
+```{r}
+#| label: plot_stacked_area
+#| fig-width: 8
+#| fig-height: 10
+
+# remotes::install_github("davidsjoberg/ggstream")
+library(ggstream)
+
+MASK_21 <- get_lowest_avg(ceu_ru_trade_gdp, CTRY_TO_RU, TRADE_SUM, 21)
+
+plot_data <- eu_ru_ca_trade %>%
+  filter(!COUNTRY %in% c("RUS", "BLR", "UKR")) %>%
+  filter(!COUNTRY %in% MASK_21) %>%
+  filter(REGION %in% c("Central Asia", "Russia")) %>%
+  summarise(VOLUME = sum(VOLUME, na.rm = TRUE), .by = c(COUNTRY, TIME_PERIOD, REGION)) %>%
+  mutate(
+    VOLUME = VOLUME/1e9,
+    VOLUME = if_else(REGION == "Russia", -VOLUME, VOLUME)
+  )
+
+plot_data %>%
+  ggplot(aes(x = TIME_PERIOD, y = VOLUME, fill = COUNTRY,
+             group = interaction(COUNTRY, REGION))) +
+  geom_area(position = "stack") +
+  geom_hline(yintercept = 0, color = "white", linewidth = 0.9) +
+  scale_x_date(limits = as.Date(c("2012-01-01", "2025-01-01")),
+               breaks = as.Date(c("2012-01-01", "2014-01-01", "2016-01-01",
+                                   "2020-01-01", "2022-01-01", "2025-01-01")),
+               labels = c("2012", "‡", "2016", "2020", "†", "2025")) +
+  scale_y_continuous(labels = abs) +
+  labs(x = "", y = "Trade Volume in Billion USD",
+       title = "Trade Flows between Europe and Russia/Central Asia") +
+  scale_fill_manual(values = paletteer_d("ggthemes::Tableau_20")) +
+  theme_minimal() +
+  guides(fill = guide_legend(nrow = 2, ncol = 10, byrow = TRUE)) +
+  theme(legend.position = "bottom",
+        legend.title = element_blank(),
+        plot.title.position = "plot",
+        plot.title = element_text(face = "bold", size = 14))
+
+ggsave("plots/stacked_area_20.png", width = 8, height = 10, units = "in", dpi = 600)
+```
+
+Here, the dimensions become visible in a more intuitive way. The trade volume with Russia was historically much higher than the trade volume with Central Asia, but the latter has increased significantly in and after 2022. And after the drop in trade towards Russia, Europe’s trade volumes with the two regions might even start to equal each other.
+
+::: {.callout-tip collapse=false}
+### Call for ideas
+
+Originally, I wanted to adapt this stacked area chart into a streamgraph, but the `ggstream` package seems to struggle with negative values and the mirror argument does not behave as expected. This doesn’t seem to be a very trivial fix and I could not find a solution as of now. But if someone has an idea or wants to throw the latest AI model at it, I’m open for suggestions.
+:::
+
+Last but not least, I wanted to demonstrate how a Sankey diagram could come in helpful here. This will allow us to see the trade flows between Europe and Russia/Central Asia in a different way again. The width or thickness of the flows is proportional to the trade volumes and in adition to that, the flows behave like a bump plot – which we have already explored in a previous section using ranks. As we have already discussed, the bump plot has varius benefits and limitations, both of which are a bit different in this case. Having reduced the selection of countries once again, the diagram now allows us to observe the trade dynamics of individual countries very closely. For example we can see that Germany was and remains the country with the highest trade volume with Russia, but its trade volume has decreased significantly in 2022 and kept its level after that. On the other hand, the bump plot allows us to see that Italy started decreasing its trade towards Russia already in 2020 – ahead of Poland and the Netherlands which both reacted only after the Russian invasion of Ukraine in 2022.
+
+The Sankey diagram also allows us to see that the trade volume with Central Asia has increased significantly for almost all countries. Only Finland and Great Britain have not followed this trend in the same dimension. And, after a spike in 2023, Poland has fallen back more or less to its pre-invasion level of trade with Central Asia. The Sankey diagram can be a useful tool to visualize the trade flows between Europe and Russia/Central Asia, but it also has some limitations. For example, it is not really possible to follow the exact values of the trade volumes and including too many countries will be more and more distracting. Nonetheless, it serves as a visually appealing summary of the trade flows and can be used to identify patterns and trends in the data. For example, France was the third largest exporter of goods to Russia in 2012 but as of 2025, it has fallen to the 7th position. During the same period, even if its trade volume dicreased, Italy was and stayed the 2nd largest exporter of goods to Russia.
+
+```{r}
+#| label: plot_sankey
+#| fig-width: 8
+#| fig-height: 6
+#| warning: false
+
+# remotes::install_github("davidsjoberg/ggsankey")
+library(ggsankey)
+
+MASK_31 <- get_lowest_avg(ceu_ru_trade_gdp, CTRY_TO_RU, TRADE_SUM, 31)
+
+eu_ru_ca_trade %>%
+  filter(!COUNTRY %in% c("RUS", "BLR", "UKR")) %>% # always exclude
+  filter(!COUNTRY %in% MASK_31) %>% # filter lower countries
+  filter(REGION %in% c("Central Asia", "Russia")) %>%
+  summarise(VOLUME = sum(VOLUME, na.rm = TRUE), .by = c(COUNTRY, TIME_PERIOD, REGION)) %>%
+  ggplot(aes(x = TIME_PERIOD, value = VOLUME/1e9, node = COUNTRY, fill = COUNTRY)) +
+  geom_sankey_bump(space = 0, type = "alluvial", smooth = 6) +
+  scale_x_date(limits = as.Date(c("2012-01-01", "2025-01-01")),
+               breaks = as.Date(c("2012-01-01", "2014-01-01","2016-01-01", "2020-01-01", "2022-01-01", "2025-01-01")),
+               # expand = c(0, 30, 0, 60),
+               labels = c("2012", "‡", "2016", "2020", "†", "2025")) +
+  labs(x = "",
+       y = "Trade Volume in Billion USD",
+       title = "Trade Flows between Europe and Russia/Central Asia") +
+  facet_wrap(~factor(REGION, levels = c("Russia", "Central Asia")), scales = "free_y") +
+  scale_fill_manual(values = paletteer_d("ggthemes::Tableau_10")) +
+  theme_minimal() +
+  guides(fill = guide_legend(nrow = 1, byrow = TRUE)) +
+  theme(legend.position = "bottom",
+        legend.title = element_blank(),
+        strip.text = element_text(face = "bold", size = 11), 
+        plot.title.position = "plot",
+        plot.title = element_text(face = "bold", size = 14))
+
+ggsave("plots/sankey_10.png", width = 8, height = 6, units = "in", dpi = 600)
+```
+
+This concludes our analysis of the trade flows between Europe and Russia as well as Central Asia and the potential patterns of sanctions evasion. The visualizations provide a comprehensive overview of the trade dynamics and highlight the significant changes that have occurred in response to geopolitical events, especially the invasion of Ukraine by Russia. Further research could delve deeper into the specific mechanisms of trade rerouting and the role of EU policy as well as individual countries’ decisions in shaping these patterns.
+
+---
+
+If you have any questions or suggestions for further analysis, please feel free to reach out. If you are interested in the data or code used for this analysis, please refer to the GitHub repository linked in the introduction. In case you would like to cite this analysis, please use the following citation:
+
+> Kiener, L. M. (2026, July 25). European Trade Decisions after the Russian Invasion of Ukraine: An Event Study Analysis and Visual Inquiry. *Literacies*. https://linuskiener.github.io/european_trade/ 
+
+For other citation styles or if you want to cite the repository specifically, please consult the `README.md` file in the [GitHub repository](https://github.com/linuskiener/european_trade/).
+
+# References {.unnumbered}
+
+::: {#refs}
+:::

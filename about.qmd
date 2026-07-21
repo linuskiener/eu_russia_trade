@@ -1,0 +1,6 @@
+---
+title: "About"
+---
+
+This blog holds a collection of projects from my studies at the [University of Bern](https://www.unibe.ch). Whenver possible, I try to parse new or previous projects into Quarto notebooks so that they can be accessed and shared easily via this website. If you are interested in what I do or if you want to get in touch, please feel free to reach out via [email](mailto:linus.kiener@students.unibe.ch).
+
