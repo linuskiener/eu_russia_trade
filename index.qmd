@@ -63,8 +63,6 @@ required_packages <- c("remotes", "devtools", # for github packages
                        "sf", "rnaturalearth",  # geospatial data
                        "car", "rstatix", "emmeans", "fixest", "broom")  # statistical analysis
 
-# "yaml", "quanteda", "quanteda.textplots", "quanteda.textstats"
-
 missing_packages <- required_packages[
     !(required_packages %in% installed.packages()[,"Package"])  # check this later
 ]
